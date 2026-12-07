@@ -1,0 +1,189 @@
+---
+title: "MOSAIC power analysis for the greatest best-worst yield separation"
+output: html_document
+params:
+  n_sim: 1000
+---
+
+For each elementary motif size, the analysis ranks every genotype pair in
+the equiproportion solver table by the **lower endpoint for the best layout
+minus the upper endpoint for the worst layout**.
+
+`Gap = (best yield - 1.96 * best SE) - (worst yield + 1.96 * worst SE)`
+
+A positive gap indicates that the two solver intervals are separated. A
+negative gap indicates overlap. The analysis selects the largest signed gap
+even if all gaps are negative. The solver bounds are used for ranking. Power
+is simulated using the corresponding finite-tray yield predictions and the
+same noise model as in the original analysis.
+
+This analysis estimates detection probability for 2 to 15 trays per arrangement.
+Each simulation fits a linear model to the total grain yield of the 252
+interior plants per tray (rows 2–19 and columns 2–15). Border plants still
+contribute as neighbours of interior plants. The contrasts use two-sided
+tests at the nominal 0.05 level. Random layouts are
+independently shuffled across the full tray using the best layout's genotype
+counts before harvest. The genotype composition of the interior harvest can
+differ between treatments, including best versus random.
+
+Estimated power is the percentage of simulated experiments in which the
+two-sided p-value for the indicated contrast is below 0.05. The tables report
+this percentage at 15 trays per arrangement.
+
+The simulation sums predicted plant yields and adds Gaussian noise with the
+variance of the sum of the tray, row, column, and individual plant effects
+from Table 3 of the tray report. Predictions use fixed yield coefficients.
+With `r params$n_sim` runs, the maximum Monte Carlo standard error of a power
+estimate is `r round(50 / sqrt(params$n_sim), 1)` percentage points.
+
+```{r setup, include=FALSE}
+root <- normalizePath("../..", mustWork = TRUE)
+source(file.path(root, "scripts", "2027_bac_experiment", "tray_yield.R"))
+source(file.path(root, "scripts", "2027_bac_experiment", "simulate_power.R"))
+solver <- file.path(root, "..", "MOSAIC_solver")
+winners <- read_solver_winners(solver, criterion = "interval_gap")
+coefficients <- read_yield_coefficients(file.path(solver, "data", "ird_exp", "solver_input"))
+check_solver_yields(winners, coefficients)
+analysis <- run_power_analysis(winners, coefficients, params$n_sim)
+genotype_ids <- sort(unique(unlist(lapply(analysis, function(entry) entry$genotypes))))
+genotype_colors <- tray_genotype_colors
+stopifnot(all(genotype_ids %in% names(genotype_colors)))
+keys <- vapply(c("best", "worst"), function(arrangement) {
+  vapply(seq_len(nrow(winners)), function(i) {
+    entry <- winners[i, ]
+    motif <- decode_motif(entry[[paste0(arrangement, "_layout")]],
+                          entry$genotypes, entry$n_rows, entry$n_cols)
+    tiled_pattern_key(motif)
+  }, character(1))
+}, character(nrow(winners)))
+groups <- unique(as.vector(keys))
+labels <- paste(winners$n_rows, "x", winners$n_cols)
+best_keys <- keys[, "best"]
+best_groups <- unique(best_keys)
+```
+
+```{r motif-results, echo=FALSE, results='asis', fig.width=8, fig.height=4}
+draw_tray <- function(tray, title_text, motif_size = NULL) {
+  plot.new()
+  plot.window(c(0.5, ncol(tray) + 0.5), c(nrow(tray) + 0.5, 0.5), asp = 1)
+  cell_colors <- genotype_colors[as.vector(tray)]
+  border_cells <- row(tray) %in% c(1L, nrow(tray)) | col(tray) %in% c(1L, ncol(tray))
+  cell_colors[border_cells] <- adjustcolor(cell_colors[border_cells], alpha.f = 0.35)
+  rect(col(tray) - 0.5, row(tray) - 0.5, col(tray) + 0.5, row(tray) + 0.5,
+       col = cell_colors, border = "white")
+  if (!is.null(motif_size)) {
+    rect(0.5, 0.5, motif_size[2L] + 0.5, motif_size[1L] + 0.5,
+         border = "white", lwd = 4)
+    rect(0.5, 0.5, motif_size[2L] + 0.5, motif_size[1L] + 0.5,
+         border = "#202938", lwd = 2)
+  }
+  title(title_text)
+}
+
+draw_genotype_legend <- function(genotypes) {
+  mtext(paste("Genotype", genotypes), side = 1, outer = TRUE,
+        at = c(0.41, 0.59), col = genotype_colors[genotypes], font = 2, line = 0.5)
+}
+
+draw_comparison <- function(entry) {
+  genotypes <- entry$genotypes
+  cat("Genotype composition of the 252 interior plants.\n\n")
+  for (arrangement in names(entry$layouts)) {
+    tray <- tray_interior(entry$layouts[[arrangement]])
+    counts <- table(factor(tray, levels = genotypes))
+    percentages <- 100 * counts / length(tray)
+    flag <- if (length(unique(counts)) == 1L) "" else "**Deviates from 50:50.** "
+    composition <- sprintf("Genotype %s has %d plants (%.1f%%)",
+                           genotypes, counts, percentages)
+    label <- if (arrangement == "random") "Random (example)" else tools::toTitleCase(arrangement)
+    cat(sprintf("- **%s.** %s%s.\n", label, flag,
+                paste(composition, collapse = ". ")))
+  }
+  counts <- table(factor(entry$layouts$best, levels = genotypes))
+  harvested <- length(tray_interior(entry$layouts$best))
+  p_balanced <- dhyper(harvested / 2, counts[1], counts[2], harvested)
+  cat(sprintf("\nA random tray has a %.2f%% probability of deviating from 50:50 after border exclusion.\n",
+              100 * (1 - p_balanced)))
+  cat("\n")
+  par(mfrow = c(1, 3), mar = c(2, 1, 3, 1), oma = c(2, 0, 0, 0))
+  for (arrangement in names(entry$layouts)) {
+    motif_size <- if (arrangement %in% c("best", "worst")) c(entry$rows, entry$cols)
+    draw_tray(entry$layouts[[arrangement]], tools::toTitleCase(arrangement), motif_size)
+  }
+  draw_genotype_legend(genotypes)
+  cat("\n\nFaded cells mark the plants excluded from harvest. ",
+      "The outline marks the first elementary motif in each tiled tray. ",
+      "The random tray is shuffled across all 320 positions.\n\n", sep = "")
+
+  at_max <- subset(entry$results, reps == max(entry$results$reps))
+  cat(sprintf("\n\nLinear model contrasts at %d trays per arrangement, summarized across runs.\n\n",
+              at_max$reps[1L]))
+  cat("| Contrast | Mean difference (g per interior harvest) | Estimated power |\n")
+  cat("|---|---:|---:|\n")
+  cat(sprintf("| %s | %.1f | %.1f%% |\n", at_max$contrast,
+              at_max$mean_difference_g, 100 * at_max$power), sep = "")
+  cat("\n")
+
+  par(mfrow = c(1, 2), mar = c(4, 4, 3, 1), oma = c(0, 0, 0, 0))
+  y_limit <- c(0, max(entry$results$high, -log10(0.05)))
+  for (i in seq_along(unique(entry$results$contrast))) {
+    values <- entry$results[entry$results$contrast == unique(entry$results$contrast)[i], ]
+    plot(values$reps, values$median, type = "n", ylim = y_limit,
+         xlab = "Trays per arrangement", ylab = expression(-log[10](italic(p))),
+         main = paste0(letters[i], ". ", values$contrast[1]))
+    polygon(c(values$reps, rev(values$reps)), c(values$low, rev(values$high)),
+            col = "#C8E4EB", border = NA)
+    abline(h = -log10(0.05), lty = 2)
+    lines(values$reps, values$median, col = "#137C91", lwd = 2)
+  }
+  cat("\n\nLine shows the median. Shading spans the 10th to 90th percentiles. ",
+      "The dashed line marks p = 0.05.\n\n", sep = "")
+}
+cat(sprintf("**%d distinct best patterns** across %d motif sizes.\n\n",
+            length(best_groups), length(analysis)))
+cat("Each group shares the same best pattern up to ",
+    "quarter-turn rotations. Each motif keeps its own worst layout and tray simulation.\n\n", sep = "")
+for (g in seq_along(best_groups)) {
+  members <- which(best_keys == best_groups[g])
+  cat(sprintf("\n## Best pattern %d\n\n", g))
+  cat(sprintf("**Matching motif sizes (rows x columns).** %s.\n\n",
+              paste(labels[members], collapse = ", ")))
+  for (i in members) {
+    selected <- winners[i, ]
+    cat(sprintf("\n### Elementary motif %s\n\n", labels[i]))
+    cat(sprintf("**Selected genotypes.** %s.\n\n",
+                paste(analysis[[i]]$genotypes, collapse = " and ")))
+    cat("| Solver best yield | Best lower endpoint | Solver worst yield | Worst upper endpoint | Signed gap |\n")
+    cat("|---:|---:|---:|---:|---:|\n")
+    cat(sprintf("| %.3f | %.3f | %.3f | %.3f | %+.3f |\n\n",
+                selected$best_yield, selected$best_lower, selected$worst_yield,
+                selected$worst_upper, selected$interval_gap))
+    cat("Solver values are in grams per plant.\n\n")
+    draw_comparison(analysis[[i]])
+  }
+}
+```
+
+## Unique tiled planting layouts
+
+The count covers the fixed best and worst patterns. A motif is reduced to its
+smallest rectangular repeat, then compared in all four orientations. Genotype
+identities are part of the pattern. Reflections and shifts alone do not define
+equivalence. The power analysis still evaluates each orientation on the
+rectangular tray, where cropping and border exclusion can affect the outcome.
+Random layouts are drawn separately for individual trays.
+
+```{r unique-layout-count, echo=FALSE, results='asis'}
+cat(sprintf("**%d unique layouts** across %d best and worst entries. ",
+            length(groups), length(keys)))
+cat(sprintf("There are **%d** among the best layouts and **%d** among the worst.\n\n",
+            length(unique(keys[, "best"])), length(unique(keys[, "worst"]))))
+cat("| Layout group | Best motif sizes | Worst motif sizes |\n")
+cat("|---|---|---|\n")
+for (i in seq_along(groups)) {
+  best <- labels[keys[, "best"] == groups[i]]
+  worst <- labels[keys[, "worst"] == groups[i]]
+  cat(sprintf("| %d | %s | %s |\n", i, paste(best, collapse = ", "),
+              paste(worst, collapse = ", ")))
+}
+```

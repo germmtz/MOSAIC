@@ -1,0 +1,109 @@
+---
+title: "MOSAIC power analysis for five binary mixtures"
+output: html_document
+params:
+  n_sim: 1000
+---
+
+```{r setup, include=FALSE}
+root <- normalizePath("../..", mustWork = TRUE)
+scripts <- file.path(root, "scripts", "2027_bac_experiment")
+source(file.path(scripts, "tray_yield.R"))
+source(file.path(scripts, "simulate_power.R"))
+source(file.path(scripts, "simulate_pair_ryt.R"))
+solver <- file.path(root, "..", "MOSAIC_solver")
+design <- draw_pair_design(solver, n_random = 2L)
+reference_reps <- 5L
+n_genotypes <- length(unique(unlist(lapply(design$entries$genotypes, jsonlite::fromJSON))))
+mixture_reps <- (94L - reference_reps * n_genotypes) %/% (2L * length(design$pairs))
+coefficients <- read_yield_coefficients(file.path(solver, "data", "ird_exp", "solver_input"))
+check_solver_yields(design$entries, coefficients)
+analysis <- simulate_pair_design(design, coefficients, params$n_sim,
+                                 reps = mixture_reps, reference_reps = reference_reps)
+colors <- c(tray_genotype_colors, "184" = "#A66B42", "198" = "#68727C")
+```
+
+## Context and choice of design
+
+The MOSAIC tray experiment asks whether an optimized spatial arrangement can increase the grain yield of a varietal mixture relative to random planting of the same genotypes. The optimized layouts come from the MOSAIC solver, which uses genotype-specific yield and neighbour effects estimated in the IRD pot experiment. The trial uses a common 4 x 4 elementary motif because it can be repeated exactly across a 20 x 16 tray. Every optimized treatment uses the solver's highest-yielding layout for its own pair. The comparison tests whether that prediction transfers to densely planted trays.
+
+Three benchmark pairs were chosen before drawing the rest. The pair 117–476 has the highest predicted optimized yield among the 4 x 4 mixtures. The pair 117–35 provides a second promising banded arrangement, with a large predicted gain over random planting. The checkerboard pair 233–402 gives the largest predicted gain over random planting at 4 x 4 and represents a mixture predicted to exceed both component monocultures. These benchmarks span different reasons for considering a mixture promising. They deliberately emphasize examples expected to work and therefore provide a targeted test of the solver.
+
+Two additional pairs were drawn uniformly without replacement from the remaining 18 combinations of a seven-genotype panel agreed in advance. The draw used seed 2027 and left every eligible pair in the draw regardless of its predicted yield or gain. This gives the experiment some coverage beyond the handpicked benchmarks while limiting how many monoculture references must be grown. The five tested pairs support conclusions about these mixtures. The two randomly drawn pairs add evidence for the eligible panel, with considerable sampling uncertainty from that small draw.
+
+Each pair has six optimized trays and six random trays, arranged as six blocks with both treatments represented for every pair. The first five blocks also include all six monocultures. This preserves five observations for each reference while adding a sixth matched comparison for every mixture. A fresh random planting plan is drawn for each random tray. Each treatment contains 126 plants of each genotype in the harvested interior. The randomization preserves the genotype counts separately on the border, where plants still contribute as neighbours. Grain yield is the sum over the 252 interior positions. Grain from the two genotypes is recorded separately as well as summed, so the mixture can be compared with its own monoculture references.
+
+Monocultures serve a distinct purpose. The optimized versus random comparison measures the effect of spatial arrangement within a mixture. Relative yield total measures how the mixture performs against the two monocultures, accounting for the separate grain contribution of each genotype. The same monoculture trays are shared across comparisons involving that genotype. The design uses the largest common number of mixture replicates that fits within the 94-tray limit while retaining five replicates per monoculture. Keeping replication equal across all mixture pairs makes the estimates easier to compare.
+
+## Allocation and simulation
+
+The seeded draw selected **`r paste(design$pairs[4:5], collapse = ", ")`**. Six genotypes occur in the five mixtures, so the design uses **`r analysis$n_trays` trays**. It leaves four of the 94 available trays and has five replicates for every monoculture.
+
+```{r allocation, echo=FALSE}
+knitr::kable(data.frame(Genotype = names(analysis$monoculture_reps),
+                       Replicates = unname(analysis$monoculture_reps)))
+```
+
+The simulation runs `r params$n_sim` experiments at the planned replication.
+The tray, row, column, and plant variance components are from Table 3 of
+the tray report. The simulation includes the covariance between component
+harvests caused by their shared tray, row, and column effects. Best and random
+totals are compared by a paired t-test across blocks. A common additive block
+effect cancels from this contrast. The available variance estimates describe
+tray, row, column, and plant effects. The RYT test treats different trays as
+independent.
+
+For each layout, RYT is the sum of the ratios of the two mean mixture
+component yields to their respective mean whole-monoculture yields. All totals
+refer to the same 252 harvest positions. The RYT test uses a delta-method
+standard error with a Satterthwaite degrees-of-freedom approximation. It
+propagates uncertainty in both monoculture means and accounts for covariance
+between genotype yields from the same mixture tray. Each experiment reuses
+the same sampled monoculture references across layouts and pairs.
+
+Power is the proportion of two-sided tests with nominal p < 0.05, calculated
+separately for each contrast. These are model-based, per-contrast estimates
+conditional on fixed solver coefficients. At this replication, the RYT
+test is approximate. No multiplicity adjustment is included.
+
+## Summary across pairs
+
+```{r summary, echo=FALSE}
+results <- do.call(rbind, lapply(analysis$pairs, function(entry) {
+  data.frame(Pair = entry$pair, entry$summary)
+}))
+results$estimate <- sprintf("%.3f", results$estimate)
+results$power <- sprintf("%.1f%%", 100 * results$power)
+knitr::kable(results, col.names = c("Pair", "Contrast", "Mean simulated estimate", "Power"))
+```
+
+```{r pair-results, echo=FALSE, results='asis', fig.width=8, fig.height=4}
+for (i in seq_along(analysis$pairs)) {
+  entry <- analysis$pairs[[i]]
+  cat(sprintf("\n## Pair %s\n\n", paste(entry$ids, collapse = " + ")))
+  cat(if (i <= 3L) "Prespecified benchmark.\n\n" else "Randomly drawn pair.\n\n")
+  par(mfrow = c(1, 2), mar = c(1, 1, 3, 1), oma = c(2, 0, 0, 0))
+  for (arrangement in c("best", "random")) {
+    tray <- entry[[arrangement]]
+    row_id <- row(tray)
+    col_id <- col(tray)
+    border <- row_id %in% c(1L, 20L) | col_id %in% c(1L, 16L)
+    fill <- colors[as.vector(tray)]
+    fill[border] <- adjustcolor(fill[border], alpha.f = 0.35)
+    plot.new()
+    plot.window(c(0.5, 16.5), c(20.5, 0.5), asp = 1)
+    rect(col_id - 0.5, row_id - 0.5, col_id + 0.5, row_id + 0.5,
+         col = fill, border = "white")
+    if (arrangement == "best") rect(0.5, 0.5, 4.5, 4.5, border = "#202938", lwd = 2)
+    title(if (arrangement == "best") "Best" else "Random example")
+  }
+  mtext(paste("Genotype", entry$ids), outer = TRUE, side = 1, line = 0.5,
+        at = c(0.41, 0.59), col = colors[entry$ids], font = 2)
+  cat("\n\nEach tray has 126 plants of each genotype in the harvested interior. ",
+      "Faded cells mark the excluded border.\n\n", sep = "")
+  print(knitr::kable(results[results$Pair == entry$pair, -1L],
+                     col.names = c("Contrast", "Mean simulated estimate", "Power"),
+                     row.names = FALSE))
+  cat("\n\n")
+}
+```
