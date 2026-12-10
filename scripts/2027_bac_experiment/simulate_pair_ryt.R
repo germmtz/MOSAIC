@@ -13,7 +13,7 @@ draw_pair_design <- function(solver_dir, seed = 2027L, n_random = 3L) {
 }
 
 simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 2028L,
-                                 reps = 5L, reference_reps = 5L) {
+                                 reps = 5L, reference_reps = 5L, neighbours = 4L) {
   genotypes <- lapply(design$entries$genotypes, jsonlite::fromJSON)
   mono_ids <- unique(unlist(genotypes))
   mono_reps <- setNames(rep(reference_reps, length(mono_ids)), mono_ids)
@@ -28,17 +28,18 @@ simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 202
   set.seed(seed)
   variance <- c(tray = 0.019, row = 0.000566, column = 0.00121, plant = 0.128)
   mono_sd <- sqrt(sum(variance * c(252^2, 18 * 14^2, 14 * 18^2, 252)))
+  mono_expected <- 252 * (coefficients$baseline[mono_ids] +
+                            neighbours * diag(coefficients$interaction)[mono_ids])
   mono <- setNames(lapply(mono_ids, function(id) {
     n <- mono_reps[id]
-    expected <- 252 * (coefficients$baseline[id] + 4 * coefficients$interaction[id, id])
-    matrix(rnorm(n_sim * n, mean = expected, sd = mono_sd), n_sim, n)
+    matrix(rnorm(n_sim * n, mean = mono_expected[id], sd = mono_sd), n_sim, n)
   }), mono_ids)
 
   # Conditional covariance of the two genotype harvest totals within a tray.
   # A shared environment effect is multiplied by the number of plants exposed.
   component_distribution <- function(layout, ids) {
     plants <- tray_interior(layout)
-    yields <- tray_interior(predict_plant_yields(layout, coefficients))
+    yields <- tray_interior(predict_plant_yields(layout, coefficients, neighbours = neighbours))
     masks <- lapply(ids, function(id) plants == id)
     counts <- vapply(masks, sum, numeric(1))
     stopifnot(all(counts == 126L))
@@ -77,6 +78,7 @@ simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 202
   results <- lapply(seq_along(design$pairs), function(i) {
     entry <- design$entries[i, ]
     ids <- genotypes[[i]]
+    valid_ryt <- all(mono_expected[ids] > 0)
     best <- tile_tray(decode_motif(entry$best_layout, entry$genotypes, 4L, 4L))
     best_dist <- component_distribution(best, ids)
     estimates <- p <- matrix(NA_real_, n_sim, 3L)
@@ -90,11 +92,13 @@ simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 202
       difference <- rowSums(best_sample) - rowSums(random_sample)
       estimates[j, 1L] <- mean(difference)
       p[j, 1L] <- 2 * pt(-abs(mean(difference)) / (sd(difference) / sqrt(reps)), reps - 1L)
-      references <- lapply(mono[ids], function(values) values[j, ])
-      best_ryt <- fit_ryt(best_sample, references)
-      random_ryt <- fit_ryt(random_sample, references)
-      estimates[j, 2:3] <- c(best_ryt["estimate"], random_ryt["estimate"])
-      p[j, 2:3] <- c(best_ryt["p"], random_ryt["p"])
+      if (valid_ryt) {
+        references <- lapply(mono[ids], function(values) values[j, ])
+        best_ryt <- fit_ryt(best_sample, references)
+        random_ryt <- fit_ryt(random_sample, references)
+        estimates[j, 2:3] <- c(best_ryt["estimate"], random_ryt["estimate"])
+        p[j, 2:3] <- c(best_ryt["p"], random_ryt["p"])
+      }
     }
     list(pair = design$pairs[i], ids = ids, best = best, random = shuffle_tray(best),
          summary = data.frame(
@@ -102,5 +106,6 @@ simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 202
            estimate = colMeans(estimates), power = colMeans(p < 0.05)
          ))
   })
-  list(pairs = results, monoculture_reps = mono_reps, n_trays = n_trays)
+  list(pairs = results, monoculture_reps = mono_reps,
+       monoculture_expected_g = mono_expected, n_trays = n_trays)
 }

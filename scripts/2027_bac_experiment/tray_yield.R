@@ -62,7 +62,8 @@ tiled_pattern_key <- function(motif) {
   }
 }
 
-predict_plant_yields <- function(layout, coefficients, periodic = FALSE) {
+predict_plant_yields <- function(layout, coefficients, periodic = FALSE, neighbours = 4L) {
+  stopifnot(length(neighbours) == 1L, neighbours %in% c(4L, 8L))
   ids <- names(coefficients$baseline)
   focal <- match(as.vector(layout), ids)
   stopifnot(!anyNA(focal))
@@ -72,6 +73,9 @@ predict_plant_yields <- function(layout, coefficients, periodic = FALSE) {
   rows <- as.vector(row(layout))
   cols <- as.vector(col(layout))
   offsets <- rbind(c(-1L, 0L), c(1L, 0L), c(0L, -1L), c(0L, 1L))
+  if (neighbours == 8L) {
+    offsets <- rbind(offsets, c(-1L, -1L), c(-1L, 1L), c(1L, -1L), c(1L, 1L))
+  }
   for (direction in seq_len(nrow(offsets))) {
     neighbour_row <- rows + offsets[direction, 1L]
     neighbour_col <- cols + offsets[direction, 2L]
