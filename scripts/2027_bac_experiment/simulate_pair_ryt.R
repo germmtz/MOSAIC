@@ -16,14 +16,15 @@ simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 202
                                  reps = 5L, reference_reps = 5L, neighbours = 4L) {
   genotypes <- lapply(design$entries$genotypes, jsonlite::fromJSON)
   mono_ids <- unique(unlist(genotypes))
+  mixture_trays <- (2L * length(design$pairs) + length(design$single_band_pairs)) * reps
   mono_reps <- setNames(rep(reference_reps, length(mono_ids)), mono_ids)
-  if (length(design$pairs) * 2L * reps + sum(mono_reps) > 94L) {
+  if (mixture_trays + sum(mono_reps) > 94L) {
     # Keep five observations for the most widely reused reference.
     use <- table(factor(unlist(genotypes), levels = mono_ids))
     reduce <- sort(names(use)[use == min(use)])[1L]
     mono_reps[reduce] <- reference_reps - 1L
   }
-  n_trays <- length(design$pairs) * 2L * reps + sum(mono_reps)
+  n_trays <- mixture_trays + sum(mono_reps)
   stopifnot(n_trays <= 94L)
   set.seed(seed)
   variance <- c(tray = 0.019, row = 0.000566, column = 0.00121, plant = 0.128)
@@ -75,23 +76,41 @@ simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 202
     c(estimate = estimate, p = 2 * pt(-abs(estimate - 1) / sqrt(sum(terms)), df))
   }
 
+  draw_components <- function(distribution) {
+    sweep(matrix(rnorm(2L * reps), reps) %*% distribution$factor,
+          2L, distribution$mean, "+")
+  }
+
+  paired_contrast <- function(left, right) {
+    difference <- rowSums(left) - rowSums(right)
+    estimate <- mean(difference)
+    c(estimate = estimate,
+      p = 2 * pt(-abs(estimate) / (sd(difference) / sqrt(reps)), reps - 1L))
+  }
+
   results <- lapply(seq_along(design$pairs), function(i) {
     entry <- design$entries[i, ]
     ids <- genotypes[[i]]
     valid_ryt <- all(mono_expected[ids] > 0)
-    best <- tile_tray(decode_motif(entry$best_layout, entry$genotypes, 4L, 4L))
+    best <- tile_tray(decode_motif(entry$best_layout, entry$genotypes, entry$n_rows, entry$n_cols))
     best_dist <- component_distribution(best, ids)
-    estimates <- p <- matrix(NA_real_, n_sim, 3L)
+    include_bands <- design$pairs[i] %in% design$single_band_pairs
+    contrasts <- c("Best - random (g/tray)", "Best RYT vs 1", "Random RYT vs 1")
+    if (include_bands) {
+      single_bands <- tile_tray(matrix(ids, ncol = 1L))
+      band_dist <- component_distribution(single_bands, ids)
+      contrasts <- c(contrasts, "Best - single bands (g/tray)", "Single bands RYT vs 1")
+    }
+    estimates <- p <- matrix(NA_real_, n_sim, length(contrasts))
     for (j in seq_len(n_sim)) {
-      best_sample <- sweep(matrix(rnorm(2L * reps), reps) %*% best_dist$factor,
-                           2L, best_dist$mean, "+")
+      best_sample <- draw_components(best_dist)
       random_sample <- t(replicate(reps, {
         distribution <- component_distribution(shuffle_tray(best), ids)
         distribution$mean + drop(rnorm(2L) %*% distribution$factor)
       }))
-      difference <- rowSums(best_sample) - rowSums(random_sample)
-      estimates[j, 1L] <- mean(difference)
-      p[j, 1L] <- 2 * pt(-abs(mean(difference)) / (sd(difference) / sqrt(reps)), reps - 1L)
+      primary <- paired_contrast(best_sample, random_sample)
+      estimates[j, 1L] <- primary["estimate"]
+      p[j, 1L] <- primary["p"]
       if (valid_ryt) {
         references <- lapply(mono[ids], function(values) values[j, ])
         best_ryt <- fit_ryt(best_sample, references)
@@ -99,12 +118,25 @@ simulate_pair_design <- function(design, coefficients, n_sim = 1000L, seed = 202
         estimates[j, 2:3] <- c(best_ryt["estimate"], random_ryt["estimate"])
         p[j, 2:3] <- c(best_ryt["p"], random_ryt["p"])
       }
+      if (include_bands) {
+        band_sample <- draw_components(band_dist)
+        band_contrast <- paired_contrast(best_sample, band_sample)
+        estimates[j, 4L] <- band_contrast["estimate"]
+        p[j, 4L] <- band_contrast["p"]
+        if (valid_ryt) {
+          band_ryt <- fit_ryt(band_sample, references)
+          estimates[j, 5L] <- band_ryt["estimate"]
+          p[j, 5L] <- band_ryt["p"]
+        }
+      }
     }
-    list(pair = design$pairs[i], ids = ids, best = best, random = shuffle_tray(best),
+    layouts <- list(best = best, random = shuffle_tray(best))
+    if (include_bands) layouts$single_bands <- single_bands
+    c(list(pair = design$pairs[i], ids = ids,
          summary = data.frame(
-           contrast = c("Best - random (g/tray)", "Best RYT vs 1", "Random RYT vs 1"),
+           contrast = contrasts,
            estimate = colMeans(estimates), power = colMeans(p < 0.05)
-         ))
+         )), layouts)
   })
   list(pairs = results, monoculture_reps = mono_reps,
        monoculture_expected_g = mono_expected, n_trays = n_trays)

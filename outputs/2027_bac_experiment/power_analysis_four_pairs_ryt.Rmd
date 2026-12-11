@@ -1,0 +1,129 @@
+---
+title: "MOSAIC power analysis for two binary mixtures and four genotypes"
+output: html_document
+params:
+  n_sim: 1000
+---
+
+```{r setup, include=FALSE}
+root <- normalizePath("../..", mustWork = TRUE)
+scripts <- file.path(root, "scripts", "2027_bac_experiment")
+source(file.path(scripts, "tray_yield.R"))
+source(file.path(scripts, "simulate_power.R"))
+source(file.path(scripts, "simulate_pair_ryt.R"))
+solver <- file.path(root, "..", "MOSAIC_solver")
+file <- file.path(solver, "RESULTS", "2varieties_upto4x6", "2v_equi_upto4x6.tsv")
+entries <- read.delim(file)
+pairs <- c("117/35", "233/402")
+keys <- vapply(lapply(entries$genotypes, jsonlite::fromJSON), paste, character(1), collapse = "/")
+selected <- c(which(keys == pairs[1] & entries$n_rows == 6L & entries$n_cols == 1L),
+              which(keys == pairs[2] & entries$n_rows == 2L & entries$n_cols == 2L))
+stopifnot(length(selected) == 2L)
+design <- list(entries = entries[selected, ], pairs = pairs, single_band_pairs = pairs[2])
+coefficients <- read_yield_coefficients(file.path(solver, "data", "ird_exp", "solver_input"))
+check_solver_yields(design$entries, coefficients)
+analysis <- simulate_pair_design(design, coefficients, params$n_sim, reps = 6L,
+                                 reference_reps = 6L)
+colors <- c(tray_genotype_colors, "184" = "#A66B42", "198" = "#68727C")
+```
+
+## Design and hypotheses
+
+The design contrasts two mixtures with different directed neighbour effects.
+For 117 + 35, both cross-genotype point estimates are negative and the solver
+favours wide bands. The Best layout repeats three rows of 117 and three rows
+of 35 along the 20-position axis. For 233 + 402, both cross-genotype estimates
+are positive and the solver favours a 2 x 2 checkerboard. This pair also has
+a single-width band treatment, with rows alternating between the genotypes.
+The checkerboard puts unlike genotypes to the sides and like genotypes on
+the diagonals. Single-width bands change that balance while keeping the
+same composition. This comparison is motivated by the sensitivity to
+diagonal neighbours. The power presented here conditions on the original
+four-side-neighbour yield model.
+
+Each treatment is represented once in every block. Six blocks of nine trays
+give **`r analysis$n_trays` trays**. There are five mixture treatments and four
+monocultures per block. The border is planted and contributes to neighbour
+effects. Harvest is restricted to the 252 interior positions. All mixture
+trays contain 126 harvested plants of each genotype. Each random tray
+independently shuffles the corresponding Best layout's genotype counts
+separately in the interior and on the border.
+
+## Allocation and simulation
+
+```{r allocation, echo=FALSE}
+knitr::kable(data.frame(Genotype = names(analysis$monoculture_reps),
+                       Replicates = unname(analysis$monoculture_reps)))
+```
+
+The simulation runs `r params$n_sim` experiments at the planned replication.
+The tray, row, column, and plant variance components are from Table 3 of
+the tray report. The simulation includes the covariance between component
+harvests caused by their shared tray, row, and column effects. Pairwise layout totals are compared by paired t-tests across the six blocks. A common additive block
+effect cancels from this contrast. The available variance estimates describe
+tray, row, column, and plant effects. The RYT test treats different trays as
+independent.
+
+For each layout, RYT is the sum of the ratios of the two mean mixture
+component yields to their respective mean whole-monoculture yields. All totals
+refer to the same 252 harvest positions. The RYT test uses a delta-method
+standard error with a Satterthwaite degrees-of-freedom approximation. It
+propagates uncertainty in both monoculture means and accounts for covariance
+between genotype yields from the same mixture tray. Each experiment reuses
+the same sampled monoculture references across layouts and pairs.
+
+Power is the proportion of two-sided tests with nominal p < 0.05, calculated
+separately for each contrast. These are model-based, per-contrast estimates
+conditional on fixed solver coefficients. At this replication, the RYT
+test is approximate. No multiplicity adjustment is included.
+
+## Summary across pairs
+
+Best refers to three-row bands for 117 + 35 and to the checkerboard for
+233 + 402. RYT is tested separately for every layout. The direct checkerboard
+versus single-band comparison is included for 233 + 402.
+
+```{r summary, echo=FALSE}
+results <- do.call(rbind, lapply(analysis$pairs, function(entry) {
+  data.frame(Pair = entry$pair, entry$summary)
+}))
+results$estimate <- sprintf("%.3f", results$estimate)
+results$power <- sprintf("%.1f%%", 100 * results$power)
+knitr::kable(results, col.names = c("Pair", "Contrast", "Mean simulated estimate", "Power"))
+```
+
+```{r pair-results, echo=FALSE, results='asis', fig.width=8, fig.height=4}
+for (i in seq_along(analysis$pairs)) {
+  entry <- analysis$pairs[[i]]
+  cat(sprintf("\n## Pair %s\n\n", paste(entry$ids, collapse = " + ")))
+  arrangements <- intersect(c("best", "single_bands", "random"), names(entry))
+  par(mfrow = c(1, length(arrangements)), mar = c(1, 1, 3, 1), oma = c(2, 0, 0, 0))
+  for (arrangement in arrangements) {
+    tray <- entry[[arrangement]]
+    row_id <- row(tray)
+    col_id <- col(tray)
+    border <- row_id %in% c(1L, 20L) | col_id %in% c(1L, 16L)
+    fill <- colors[as.vector(tray)]
+    fill[border] <- adjustcolor(fill[border], alpha.f = 0.35)
+    plot.new()
+    plot.window(c(0.5, 16.5), c(20.5, 0.5), asp = 1)
+    rect(col_id - 0.5, row_id - 0.5, col_id + 0.5, row_id + 0.5,
+         col = fill, border = "white")
+    if (arrangement == "best") {
+      motif <- design$entries[i, ]
+      rect(0.5, 0.5, motif$n_cols + 0.5, motif$n_rows + 0.5,
+           border = "#202938", lwd = 2)
+    }
+    title(switch(arrangement, best = if (i == 1L) "Three-row bands" else "Checkerboard",
+                 single_bands = "Single-width bands", random = "Random example"))
+  }
+  mtext(paste("Genotype", entry$ids), outer = TRUE, side = 1, line = 0.5,
+        at = c(0.41, 0.59), col = colors[entry$ids], font = 2)
+  cat("\n\nEach tray has 126 plants of each genotype in the harvested interior. ",
+      "Faded cells mark the excluded border.\n\n", sep = "")
+  print(knitr::kable(results[results$Pair == entry$pair, -1L],
+                     col.names = c("Contrast", "Mean simulated estimate", "Power"),
+                     row.names = FALSE))
+  cat("\n\n")
+}
+```
