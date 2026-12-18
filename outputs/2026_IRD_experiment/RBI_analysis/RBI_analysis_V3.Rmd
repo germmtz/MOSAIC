@@ -1,0 +1,513 @@
+---
+title: "RBI haplotypes and pot-level yield — V3: kinship excluding 5A and 7A"
+author: "MOSAIC — IRD experiment 2026"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    self_contained: true
+params:
+  refit: false
+  rootmix: "C:/Users/montazeaud/Documents/RECHERCHE/Investigations_durum_wheat_RBI/rootmix"
+---
+
+```{r setup, include=FALSE}
+invisible(Sys.setlocale('LC_CTYPE','English_United States.utf8'))
+knitr::opts_chunk$set(echo=TRUE,message=FALSE,warning=TRUE,cache=FALSE,
+  fig.width=12,fig.height=7.5,dpi=150,fig.align='center')
+root <- normalizePath('../../..',winslash='/')
+inputs <- normalizePath('.',winslash='/')
+out <- tempfile('rbi-v3-',tmpdir=tempdir())
+stopifnot(dir.create(out))
+saved_files <- c('additive_kinship_excluding_5A_7A.rds', 'analysis_results.rds',
+  'candidate_marker_positions.csv', 'kinship_provenance.txt',
+  'marker_exclusion_summary.csv', 'model_tests.csv')
+stopifnot(all(file.copy(file.path(inputs,saved_files),out)))
+```
+
+```{r pot-data-and-model-functions, include=FALSE}
+invisible(Sys.setlocale('LC_CTYPE','English_United States.utf8'))
+suppressPackageStartupMessages({library(dplyr); library(ggplot2)})
+traits <- c('poids_grains_g','nb_epis','poids_pailles_g','nb_grains','PMG')
+trait_labels <- c(poids_grains_g='Grain weight (g/pot)', nb_epis='Number of spikes/pot',
+  poids_pailles_g='Straw weight (g/pot)', nb_grains='Number of grains/pot',
+  PMG='Mean thousand-kernel weight (g)')
+trait_sources <- setNames(c('traits_pesee_grains.csv','traits_pesee_grains.csv',
+  'traits_pesee_pailles.csv','traits_grain_metrologie.csv','traits_grain_metrologie.csv'), traits)
+stars <- function(p) ifelse(is.na(p),'not fitted',ifelse(p < .001,'***',
+  ifelse(p < .01,'**',ifelse(p < .05,'*','ns'))))
+write_table <- function(x, path) write.csv2(x,path,row.names=FALSE,na='NA',fileEncoding='UTF-8')
+
+prepare_pots <- function(root, out) {
+  input <- file.path(root,'data','2026_IRD_experiment','processed_data')
+  rd <- function(f) read.csv2(file.path(input,f),fileEncoding='UTF-8-BOM',na.strings='NA')
+  hap <- read.csv(file.path(root,'data','2026_IRD_experiment','raw_data','MOSAIC_RBI.csv'))
+  hap$haplotype <- paste0(hap$RBI_5A,hap$RBI_7A)
+  stopifnot(!anyDuplicated(hap$genotype_id),all(hap$haplotype %in% c('++','--')))
+  # Grain weighing is the complete experimental roster, including absent metrology rows.
+  roster <- rd('traits_pesee_grains.csv')
+  stopifnot(!anyDuplicated(roster[c('pot_id','plant_id')]),!anyNA(roster$resown))
+  metadata <- bind_rows(lapply(split(roster,roster$pot_id),function(p) {
+    expected <- if (p$pot_type[1]=='solo') 1L else 2L
+    stopifnot(nrow(p)==expected)
+    for (nm in c('pot_type','chapelle','row','column')) stopifnot(length(unique(p[[nm]]))==1L)
+    g <- sort(unique(p$genotype_id))
+    h <- hap$haplotype[match(p$genotype_id,hap$genotype_id)]
+    stopifnot(!anyNA(h))
+    if (p$pot_type[1]=='mono') stopifnot(length(g)==1L)
+    if (p$pot_type[1]=='mixt') stopifnot(length(g)==2L)
+    data.frame(pot_id=p$pot_id[1],pot_type=p$pot_type[1],chapelle=p$chapelle[1],
+      row=p$row[1],column=p$column[1],resown=as.integer(any(p$resown==1)),
+      genotype=if(length(g)==1L) as.character(g) else NA_character_,
+      pair=paste(g,collapse=':'),
+      RBI=if(p$pot_type[1]=='mixt') paste(sort(h),collapse='/') else h[1],expected=expected)
+  }))
+  long <- bind_rows(lapply(traits,function(t) {
+    d <- rd(trait_sources[[t]])
+    stopifnot(!anyDuplicated(d[c('pot_id','plant_id')]))
+    # Aggregate within each source; do not match arbitrary mono plant labels across sources.
+    a <- d %>% group_by(pot_id) %>% summarise(n_observed=sum(is.finite(.data[[t]])),
+      aggregate_value=if(t=='PMG') mean(.data[[t]]) else sum(.data[[t]]),.groups='drop')
+    z <- left_join(metadata,a,by='pot_id')
+    z$n_observed[is.na(z$n_observed)] <- 0L
+    z$trait <- t
+    z$value <- ifelse(z$n_observed==z$expected,z$aggregate_value,NA_real_)
+    z$aggregate_value <- NULL
+    z
+  }))
+  stopifnot(!anyDuplicated(long[c('pot_id','trait')]))
+  write_table(hap,file.path(out,'genotype_haplotypes.csv'))
+  write_table(long,file.path(out,'pot_level_data.csv'))
+  inventory <- long %>% group_by(pot_type,trait,RBI) %>% summarise(
+    total_pots=n(),included_pots=sum(!is.na(value)),incomplete_pots=sum(is.na(value)),
+    genetic_identities=n_distinct(pair[!is.na(value)]),.groups='drop')
+  write_table(inventory,file.path(out,'observation_inventory.csv'))
+  list(data=long,inventory=inventory,haplotypes=hap)
+}
+
+fit_one <- function(d,A,out,genetic_model='kinship') {
+  stopifnot(genetic_model %in% c('kinship','independent'))
+  type <- unique(d$pot_type); trait <- unique(d$trait)
+  d <- droplevels(d[!is.na(d$value),])
+  d$chapelle <- factor(d$chapelle); d$resown <- factor(d$resown)
+  d$RBI <- factor(d$RBI,levels=if(type=='mixt') c('++/++','++/--','--/--') else c('++','--'))
+  d$RBI <- droplevels(d$RBI)
+  d$genotype <- factor(d$genotype,levels=rownames(A)); d$pair <- factor(d$pair)
+  d$row_group <- interaction(d$chapelle,d$row,drop=TRUE)
+  d$column_group <- interaction(d$chapelle,d$column,drop=TRUE)
+  design <- c(if(nlevels(d$chapelle)>1) 'chapelle',if(nlevels(d$resown)>1) 'resown')
+  fixed <- reformulate(c(design,'RBI'),response='value')
+  random <- if(type=='mixt') ~row_group+column_group+pair else if(genetic_model=='independent')
+    ~row_group+column_group+genotype else ~row_group+column_group+vm(genotype,A)
+  base <- file.path(out,paste(type,trait,sep='_'))
+  warnings <- character()
+  result <- tryCatch(withCallingHandlers({
+    stopifnot(nlevels(d$RBI)>1L)
+    X <- model.matrix(fixed,d)
+    if(qr(X)$rank<ncol(X)) stop('Fixed-effect design is rank deficient')
+    fit <- asreml::asreml(fixed=fixed,random=random,residual=~idv(units),data=d,
+      na.action=asreml::na.method(y='fail',x='fail'),maxit=100,workspace='256mb')
+    if(!isTRUE(fit$converge)) fit <- update(fit,maxit=100)
+    if(!isTRUE(fit$converge)) stop('Model failed to converge')
+    # ASReml may declare convergence while some variance parameters still
+    # change by >1%. Continue from the fitted values before making inference.
+    stable <- function(m) {
+      vc <- summary(m)$varcomp
+      change <- vc[[ncol(vc)]]
+      isTRUE(m$converge) && all(abs(change[is.finite(change)]) <= 1)
+    }
+    for(attempt in seq_len(5L)) {
+      if(stable(fit)) break
+      fit <- update(fit,maxit=100)
+    }
+    if(!stable(fit)) stop('Variance parameters did not stabilize to <=1% change')
+    saveRDS(fit,paste0(base,'_model.rds'))
+    wt <- asreml::wald(fit,denDF='numeric',ssType='conditional')
+    wt <- if(is.list(wt) && !is.null(wt$Wald)) wt$Wald else wt
+    wt <- as.data.frame(wt)
+    write_table(data.frame(term=rownames(wt),wt,check.names=FALSE),paste0(base,'_wald.csv'))
+    pcol <- grep('^(Pr|P|p.value|Pr\\(>F\\))$',colnames(wt),value=TRUE)
+    if(length(pcol)!=1L || !'RBI' %in% rownames(wt)) stop('Cannot identify RBI Wald p-value')
+    p <- as.numeric(wt['RBI',pcol])
+    if(!is.finite(p)) stop('RBI test is not estimable')
+    vc <- summary(fit)$varcomp
+    write_table(data.frame(term=rownames(vc),vc),paste0(base,'_variance_components.csv'))
+    write_table(data.frame(term=rownames(summary(fit,coef=TRUE)$coef.fixed),
+      summary(fit,coef=TRUE)$coef.fixed),paste0(base,'_fixed_coefficients.csv'))
+    diag <- data.frame(pot_id=d$pot_id,fitted=as.numeric(fitted(fit)),residual=as.numeric(residuals(fit)))
+    write_table(diag,paste0(base,'_diagnostics.csv'))
+    list(fit=fit,wald=wt,varcomp=vc,diagnostics=diag,p=p,status='converged')
+  },warning=function(w) { warnings <<- c(warnings,conditionMessage(w)); invokeRestart('muffleWarning') }),
+  error=function(e) list(p=NA_real_,status=conditionMessage(e)))
+  result$data <- d
+  result$summary <- data.frame(pot_type=type,trait=trait,n=nrow(d),
+    genetic_identities=nlevels(d$pair),fixed=paste(deparse(fixed),collapse=' '),
+    random=paste(deparse(random),collapse=' '),p_value=result$p,significance=stars(result$p),
+    status=result$status,warnings=paste(unique(warnings),collapse=' | '))
+  result
+}
+
+plot_type <- function(results,type) {
+  selected <- results[startsWith(names(results),paste0(type,'_'))]
+  d <- bind_rows(lapply(selected,function(x)x$data))
+  ann <- bind_rows(lapply(selected,function(x)x$summary))
+  d$trait <- factor(d$trait,levels=traits)
+  ann$trait <- factor(ann$trait,levels=traits)
+  counts <- d %>% group_by(trait,RBI) %>% summarise(n=n(),.groups='drop')
+  ggplot(d,aes(RBI,value,fill=RBI))+
+    geom_violin(trim=TRUE,alpha=.55,colour='grey35')+
+    geom_point(position=position_jitter(width=.07,height=0,seed=2026),size=.65,alpha=.45)+
+    stat_summary(fun=median,geom='point',shape=23,size=2,fill='white')+
+    geom_text(data=counts,aes(x=RBI,y=-Inf,label=paste0('n = ',n)),
+      inherit.aes=FALSE,vjust=-.6,size=3)+
+    geom_text(data=ann,aes(x=Inf,y=Inf,label=paste0('RBI: ',significance)),
+      inherit.aes=FALSE,hjust=1.1,vjust=1.4,size=3.6)+
+    facet_wrap(~trait,scales='free_y',ncol=3,labeller=as_labeller(trait_labels))+
+    scale_y_continuous(expand=expansion(mult=c(.18,.16)))+
+    scale_fill_manual(values=c('++'='#337CA0','--'='#D67A42','++/++'='#337CA0',
+      '++/--'='#8D79AF','--/--'='#D67A42'))+
+    labs(x=if(type %in% c('mixt','pooled')) 'Unordered pot RBI haplotype combination' else 'RBI haplotype',
+      y=NULL,caption='One point = one complete pot; white diamond = median. Stars: full-model omnibus RBI test.')+
+    theme_bw(base_size=11)+theme(legend.position='none',panel.grid.minor=element_blank())
+}
+
+report_type <- function(analysis,type,adjustment_column='p_BH_15_tests') {
+  inventory <- analysis$prepared$inventory
+  print(knitr::kable(inventory[inventory$pot_type==type,],row.names=FALSE))
+  for(trait in traits) {
+    x <- analysis$results[[paste(type,trait,sep='_')]]
+    cat('\n\n## ',trait_labels[[trait]],'\n\n',sep='')
+    cat('Fixed: `',x$summary$fixed,'`. Random: `',x$summary$random,'`.\n\n',sep='')
+    if(!identical(x$status,'converged')) {
+      cat('**Model unavailable:** ',x$status,'. No inferential significance is reported.\n\n',sep='')
+    } else {
+      print(knitr::kable(data.frame(term=rownames(x$wald),x$wald),digits=5,row.names=FALSE))
+      cat('\n\nVariance components (boundary constraints retained):\n\n')
+      print(knitr::kable(data.frame(term=rownames(x$varcomp),x$varcomp),digits=4,row.names=FALSE))
+      cat('\n\n')
+      diagnostic <- x$diagnostics
+      p1 <- ggplot(diagnostic,aes(fitted,residual))+geom_point(alpha=.5)+
+        geom_hline(yintercept=0,linetype=2)+theme_bw()+labs(title=trait_labels[[trait]])
+      p2 <- ggplot(diagnostic,aes(sample=residual))+stat_qq()+stat_qq_line()+theme_bw()
+      print(p1); print(p2)
+    }
+    if(nzchar(x$summary$warnings)) cat('\nModel warnings: ',x$summary$warnings,'\n\n',sep='')
+  }
+  cat('\n\n## RBI haplotype comparisons\n\n')
+  print(plot_type(analysis$results,type))
+  cat('\n\n')
+  print(knitr::kable(analysis$tests[analysis$tests$pot_type==type,
+    c('trait','n','genetic_identities','p_value','significance',adjustment_column,'status')],digits=5,row.names=FALSE))
+}
+```
+
+```{r kinship-and-v3-workflow, include=FALSE}
+# Fit the RBI models with chromosome-excluded kinship.
+
+build_excluded_kinship <- function(rootmix,ids,out) {
+  exclusions <- c('5A','7A')
+  path <- file.path(out,'additive_kinship_excluding_5A_7A.rds')
+  if(file.exists(path)) {
+    A <- readRDS(path)
+    stopifnot(identical(attr(A,'excluded_chromosomes'),exclusions),all(ids %in% rownames(A)))
+    return(A[ids,ids,drop=FALSE])
+  }
+  datadir <- file.path(rootmix,'data')
+  correspondence <- read.csv2(file.path(datadir,'Names_GenoVSNames_Pheno.csv'))
+  panel <- read.csv(file.path(datadir,'GenotypesID.csv'))$Genotype
+  correspondence <- correspondence[correspondence$ID_2010 %in% panel,]
+  stopifnot(!anyDuplicated(correspondence$ID_2010))
+  target <- paste0('EL4X_',ids)
+  stopifnot(all(target %in% correspondence$ID_2010))
+  chipfile <- file.path(datadir,'TaBW420K_CropDL_Durum_Wheat.annotatedGT.txt')
+  meta <- data.table::fread(chipfile,select=c('SNP_ID','CHROMOSOME'),data.table=FALSE)
+  positions <- read.csv(file.path(datadir,'EPO_SNP_phy_pos_Svevo.csv'))
+  stopifnot(!anyDuplicated(positions$snpId))
+  index <- match(meta$SNP_ID,positions$snpId)
+  chip_chr <- sub('^([1-7][ABD]).*$','\\1',as.character(meta$CHROMOSOME))
+  chip_chr[!grepl('^[1-7][ABD]$',chip_chr)] <- NA_character_
+  svevo_chr <- as.character(positions$Chr[index])
+  svevo_chr[!grepl('^[1-7][ABD]$',svevo_chr)] <- NA_character_
+  candidate <- (chip_chr %in% exclusions) | (svevo_chr %in% exclusions)
+  unplaced <- is.na(chip_chr) & is.na(svevo_chr)
+  keep <- !candidate & !unplaced
+  manifest <- data.frame(marker_row=seq_len(nrow(meta)),SNP_ID=meta$SNP_ID,
+    chip_chromosome=meta$CHROMOSOME,normalized_chip_chromosome=chip_chr,
+    Svevo_chromosome=svevo_chr,Svevo_position_bp=positions$pos[index],
+    decision=ifelse(candidate,'excluded_5A_or_7A',ifelse(unplaced,'excluded_unplaced','retained')))
+  candidate_ids <- c('cfn0778773','cfn0899734')
+  stopifnot(all(candidate_ids %in% meta$SNP_ID),all(candidate[meta$SNP_ID %in% candidate_ids]))
+  stopifnot(!any(chip_chr[keep] %in% exclusions),!any(svevo_chr[keep] %in% exclusions))
+  chip <- data.table::fread(chipfile,select=correspondence$PROBESET_ID,data.table=FALSE)
+  X <- t(as.matrix(chip[keep,,drop=FALSE]))
+  storage.mode(X) <- 'double'
+  rownames(X) <- correspondence$ID_2010
+  colnames(X) <- make.unique(meta$SNP_ID[keep])
+  rm(chip)
+  X[X %in% c(-1,-2)] <- NA_real_
+  mu <- colMeans(X,na.rm=TRUE)
+  finite <- is.finite(mu)
+  manifest$decision[which(keep)[!finite]] <- 'excluded_all_missing'
+  X <- X[,finite,drop=FALSE]; mu <- mu[finite]
+  for(i in seq_len(nrow(X))) { missing <- is.na(X[i,]); X[i,missing] <- mu[missing] }
+  ref <- read.csv(file.path(datadir,'traits_racinaires_estimates.csv'))$genotype
+  stopifnot(!anyDuplicated(ref),all(ref %in% rownames(X)),all(target %in% ref))
+  X <- X[ref,,drop=FALSE]
+  A_full <- rutilstimflutre::estimGenRel(X=X,relationships='additive',method='noia',verbose=0)
+  A <- A_full[target,target,drop=FALSE]
+  dimnames(A) <- list(ids,ids)
+  stopifnot(max(abs(A-t(A)))<1e-8,min(eigen(A,symmetric=TRUE,only.values=TRUE)$values)>0)
+  attr(A,'excluded_chromosomes') <- exclusions
+  write_table(data.frame(genotype=ids,A,check.names=FALSE),file.path(out,'additive_kinship_excluding_5A_7A.csv'))
+  saveRDS(manifest,file.path(out,'marker_audit.rds'))
+  write_table(manifest[manifest$decision!='retained',],file.path(out,'excluded_markers.csv'))
+  counts <- as.data.frame(table(manifest$decision),stringsAsFactors=FALSE)
+  names(counts) <- c('decision','markers')
+  write_table(counts,file.path(out,'marker_exclusion_summary.csv'))
+  write_table(manifest[manifest$SNP_ID %in% candidate_ids,],file.path(out,'candidate_marker_positions.csv'))
+  writeLines(c(paste('Source:',normalizePath(rootmix,winslash='/')),
+    'Excluded chromosomes: 5A, 7A (union of chip labels and Svevo v1 physical mappings).',
+    'Markers without a usable chromosome assignment in either source are excluded.',
+    'Only markers with an entirely missing reference-panel dosage are additionally excluded.',
+    'Mean imputation across the chip reference panel; additive NOIA after reference trait-panel subsetting.',
+    paste('Reference genotypes:',nrow(X)),paste('Retained markers:',ncol(X)),
+    paste('Minimum eigenvalue:',min(eigen(A,symmetric=TRUE,only.values=TRUE)$values))),
+    file.path(out,'kinship_provenance.txt'))
+  saveRDS(A,path)
+  A
+}
+
+run_rbi_v3 <- function(root,out,rootmix,refit=TRUE) {
+  dir.create(out,recursive=TRUE,showWarnings=FALSE)
+  prepared <- prepare_pots(root,out)
+  ids <- as.character(sort(prepared$haplotypes$genotype_id))
+  if(!refit) {
+    results <- readRDS(file.path(out,'analysis_results.rds'))
+    for(key in names(results)) {
+      old <- results[[key]]$data
+      now <- prepared$data[prepared$data$pot_type==unique(old$pot_type) &
+        prepared$data$trait==unique(old$trait) & is.finite(prepared$data$value),]
+      stopifnot(setequal(old$pot_id,now$pot_id),
+        isTRUE(all.equal(old$value,now$value[match(old$pot_id,now$pot_id)],check.attributes=FALSE)))
+    }
+    return(list(prepared=prepared,results=results,tests=read.csv2(file.path(out,'model_tests.csv'))))
+  }
+  A <- build_excluded_kinship(rootmix,ids,out)
+  dimnames(A) <- list(ids,ids)
+  results <- list()
+  for(type in c('solo','mono','mixt')) for(trait in traits) {
+    key <- paste(type,trait,sep='_')
+    message('Fitting ',key)
+    results[[key]] <- fit_one(prepared$data[prepared$data$pot_type==type & prepared$data$trait==trait,],
+      A,out,genetic_model='kinship')
+  }
+  tests <- bind_rows(lapply(results,function(x)x$summary))
+  tests$version <- 'V3'
+  tests$p_BH_15_tests <- p.adjust(tests$p_value,method='BH',n=15)
+  write_table(tests,file.path(out,'model_tests.csv'))
+  for(type in c('solo','mono','mixt')) ggsave(file.path(out,paste0(type,'_RBI_violins.png')),
+    plot_type(results,type),width=12,height=7.5,dpi=300)
+  saveRDS(results,file.path(out,'analysis_results.rds'))
+  writeLines(capture.output(sessionInfo()),file.path(out,'session_info.txt'))
+  writeLines(c(
+    'Solo and mono: genotype covariance sigma_g^2 A excluding chromosomes 5A and 7A and unplaced markers.',
+    'Mixtures: independent unordered genotype-pair random effects.'
+  ),file.path(out,'model_specification.txt'))
+  list(prepared=prepared,A=A,results=results,tests=tests)
+}
+```
+
+```{r phenotypic-correlation-functions, include=FALSE}
+# Historical field RBI: seminal root branching intensity, root tips per cm.
+extract_field_RBI <- function(root,rootmix,out) {
+  src <- read.csv(file.path(rootmix,'data','traits_racinaires_estimates.csv'))
+  ids <- sort(read.csv(file.path(root,'data','2026_IRD_experiment','raw_data','MOSAIC_RBI.csv'))$genotype_id)
+  stopifnot(!anyDuplicated(src$genotype))
+  index <- match(paste0('EL4X_',ids),src$genotype)
+  stopifnot(!anyNA(index),all(is.finite(src$sem_RBI_tips_cm[index])))
+  d <- data.frame(genotype_id=ids,RBI_value=src$sem_RBI_tips_cm[index])
+  write.csv2(d,file.path(out,'RBI_field_phenotypes.csv'),row.names=FALSE,na='NA')
+  d
+}
+
+phenotypic_correlations <- function(analysis,field,out) {
+  d <- analysis$prepared$data
+  d <- d[d$pot_type %in% c('solo','mono') & is.finite(d$value),]
+  # One independently sampled genotype per correlation observation.
+  means <- d %>% group_by(pot_type,trait,genotype) %>% summarise(
+    yield_mean=mean(value),n_pots=n(),.groups='drop')
+  means$genotype_id <- as.integer(means$genotype)
+  means$RBI_value <- field$RBI_value[match(means$genotype_id,field$genotype_id)]
+  stopifnot(!anyNA(means$RBI_value),!anyDuplicated(means[c('pot_type','trait','genotype_id')]))
+  tests <- bind_rows(lapply(split(means,interaction(means$pot_type,means$trait,drop=TRUE)),function(x) {
+    pearson <- cor.test(x$RBI_value,x$yield_mean,method='pearson')
+    spearman <- cor.test(x$RBI_value,x$yield_mean,method='spearman',exact=FALSE)
+    fit <- lm(yield_mean~RBI_value,x)
+    ci <- confint(fit)['RBI_value',]
+    data.frame(pot_type=x$pot_type[1],trait=x$trait[1],n_genotypes=nrow(x),
+      Pearson_R=unname(pearson$estimate),Pearson_p=pearson$p.value,
+      Pearson_R_lower=pearson$conf.int[1],Pearson_R_upper=pearson$conf.int[2],
+      Spearman_rho=unname(spearman$estimate),Spearman_p=spearman$p.value,
+      intercept=unname(coef(fit)[1]),slope=unname(coef(fit)[2]),
+      slope_lower=ci[1],slope_upper=ci[2],R_squared=summary(fit)$r.squared)
+  }))
+  tests$Pearson_p_BH_10 <- p.adjust(tests$Pearson_p,'BH',n=10)
+  tests$Spearman_p_BH_10 <- p.adjust(tests$Spearman_p,'BH',n=10)
+  write_table(means,file.path(out,'RBI_phenotypic_genotype_means.csv'))
+  write_table(tests,file.path(out,'RBI_phenotypic_correlations.csv'))
+  plots <- lapply(c('solo','mono'),function(type) {
+    a <- means[means$pot_type==type,]; b <- tests[tests$pot_type==type,]
+    a$trait <- factor(a$trait,levels=traits);b$trait <- factor(b$trait,levels=traits)
+    b$label <- sprintf('Pearson R = %.2f\np = %.3g; n = %d',b$Pearson_R,b$Pearson_p,b$n_genotypes)
+    ggplot(a,aes(RBI_value,yield_mean))+geom_smooth(method='lm',formula=y~x,se=TRUE,
+      colour='#337CA0',fill='#B5CDD9')+geom_point(size=2)+
+      geom_text(aes(label=genotype_id),nudge_x=.004,hjust=0,size=2.5,check_overlap=TRUE)+
+      geom_text(data=b,aes(x=-Inf,y=Inf,label=label),inherit.aes=FALSE,hjust=-.03,vjust=1.1,size=3)+
+      facet_wrap(~trait,scales='free_y',ncol=3,labeller=as_labeller(trait_labels))+
+      scale_y_continuous(expand=expansion(mult=c(.12,.30)))+
+      scale_x_continuous(expand=expansion(mult=c(.08,.17)))+
+      labs(x='Historical field RBI (seminal root tips/cm)',y='Mean yield trait per genotype',
+        caption='One point = one genotype; line = ordinary least squares; ribbon = 95% confidence interval for the mean.')+
+      theme_bw(base_size=11)+theme(panel.grid.minor=element_blank())
+  })
+  names(plots) <- c('solo','mono')
+  for(type in names(plots)) ggsave(file.path(out,paste0(type,'_RBI_phenotypic_correlations.png')),
+    plots[[type]],width=12,height=8,dpi=300)
+  list(means=means,tests=tests,plots=plots)
+}
+
+report_phenotypic_correlations <- function(correlations,type) {
+  cat('\n\n## Historical field RBI versus yield traits\n\n',
+    'Historical RBI is `sem_RBI_tips_cm` (seminal root tips/cm) from rootmix\'s ',
+    '`data/traits_racinaires_estimates.csv`, matched by `EL4X_<genotype_id>`. ',
+    'The report exports the ten-genotype table to `RBI_field_phenotypes.csv` in the temporary output directory.\n\n',
+    'Each point is the arithmetic mean of complete pot observations for one genotype ',
+    'in this pot type. Grain weight, spikes, straw weight and grain number use ',
+    'pot sums; thousand-kernel weight uses pot means, as in the haplotype analysis. ',
+    'Genotypes receive equal weight, even if their numbers of complete pots differ.\n\n',
+    'Pearson R is the primary correlation, consistent with the displayed ordinary ',
+    'least-squares linear fit. Shading shows its 95% confidence band for the mean. ',
+    'Spearman rho is supplied as a rank-based sensitivity analysis (asymptotic p-values). ',
+    'P-values are nominal; BH corrections across the ten solo/mono trait tests ',
+    'are supplied separately for each method. These descriptive correlations use ',
+    'raw genotype means, without design or kinship adjustment; they are distinct ',
+    'from the preceding mixed-model haplotype tests. Historical roots were measured ',
+    'in a different experiment, so associations do not establish causal effects ',
+    'or current root phenotypes.\n\n',sep='')
+  print(correlations$plots[[type]])
+  cat('\n\n')
+  x <- correlations$tests[correlations$tests$pot_type==type,]
+  print(knitr::kable(x[c('trait','n_genotypes','Pearson_R','Pearson_p','Pearson_p_BH_10',
+    'Spearman_rho','Spearman_p','Spearman_p_BH_10','slope','slope_lower','slope_upper','R_squared')],
+    digits=4,row.names=FALSE))
+  cat('\n\n')
+}
+```
+
+```{r run-analysis, include=FALSE}
+analysis <- run_rbi_v3(root,out,params$rootmix,refit=params$refit)
+field_RBI <- extract_field_RBI(root,params$rootmix,out)
+correlations <- phenotypic_correlations(analysis,field_RBI,out)
+```
+
+# Study context
+
+The 2026 MOSAIC pot experiment tested ten durum wheat genotypes carrying either
+`++` or `--` at two candidate loci for root biomass investment (RBI) on
+chromosomes 5A and 7A. This report asks whether those haplotypes are associated
+with yield and its components when plants grow alone (solo), with a second
+plant of the same genotype (mono), or with a different genotype (mixture).
+It also describes correlations between field RBI estimates and pot traits
+for the ten study genotypes.
+
+For solo and mono pots, genomic kinship accounts for relatedness among
+genotypes. The additive NOIA kinship matrix excludes all markers assigned to
+5A or 7A by either the chip annotation or Svevo v1 mapping. This keeps markers
+on the candidate chromosomes out of the background covariance used to test
+their haplotypes. Markers with no usable chromosome assignment in either
+source are also excluded. The matrix is built on the reference panel and
+then subset to the ten experimental genotypes. Mixture models use an
+unordered genotype-pair random intercept.
+
+The report uses the processed IRD pot data and RBI haplotypes in this
+repository. Set the `rootmix` parameter to the local rootmix repository
+for the field trait estimates and, if rebuilding kinship, the reference
+marker data. The default renders from the saved V3 fits alongside this report. Set
+`refit: true` to fit the models again with a licensed ASReml-R installation.
+The report writes intermediate files and any refitted models to a temporary directory.
+
+```{r kinship-description, results='asis', echo=FALSE}
+print(knitr::kable(read.csv2(file.path(out,'candidate_marker_positions.csv')),row.names=FALSE))
+cat('\n\nMarker exclusion summary.\n\n')
+print(knitr::kable(read.csv2(file.path(out,'marker_exclusion_summary.csv')),row.names=FALSE))
+cat('\n\nKinship construction.\n\n```text\n',
+  paste(readLines(file.path(out,'kinship_provenance.txt')),collapse='\n'),'\n```\n\n',sep='')
+```
+
+Each observation is one pot. Grain weight, number of spikes, straw weight and
+number of grains are **summed** over the two plants in mono and mixture pots.
+Thousand-kernel weight is their **arithmetic mean**, with equal plant weights,
+rather than a grain-number-weighted pooled kernel mass. Solo values are unchanged.
+Pots require finite measurements for every expected plant for that trait.
+Partial totals are excluded; missing measurements are never replaced by zero.
+Recorded zeros, harvest comments and reseeded plants are retained. Reseeding
+means at least one plant was reseeded, using the complete grain-weighing roster.
+Mono plant labels cannot be matched across measurement sources.
+
+The fixed effects are **chapelle + reseeding + RBI class**. Rows and columns
+nested within chapelle are random. Constant fixed design factors are omitted
+where necessary. Residuals are independent between pots. There is one response
+per pot, so no within-pot residual correlation is fitted.
+
+RBI haplotypes concatenate the states at the 5A and 7A loci. Solo and mono compare
+`++` with `--`; mixtures compare the three unordered combinations `++/++`,
+`++/--` and `--/--`. Mixture identity is the unordered **genotype** pair, shared
+across replicate pots. Mixture tests are omnibus tests with two numerator degrees
+of freedom; they do not test individual pairwise contrasts between classes.
+
+Models are fitted by REML in ASReml-R. Full-model RBI p-values use conditional
+Wald F tests with numerical Kenward–Roger denominator degrees of freedom;
+the formulas follow the [ASReml-R documentation](https://asreml.kb.vsni.co.uk/wp-content/uploads/sites/3/ASReml-R-Reference-Manual-4.2.pdf).
+The role of chromosome exclusion in reducing proximal contamination is discussed
+by [Yang et al. (2014)](https://pmc.ncbi.nlm.nih.gov/articles/PMC3989144/).
+Violin plots show raw pot distributions with one point per pot and a white
+diamond for the median. `n =` counts pots rather than independent genetic
+identities. Stars refer to unadjusted full-model RBI p-values: `***` p < 0.001,
+`**` p < 0.01, `*` p < 0.05, and `ns` otherwise. Benjamini–Hochberg adjusted
+p-values across the 15 tests are also tabulated.
+
+**Results overview.** `r sum(analysis$tests$status=='converged')` of 15 models
+converged and passed the variance stability check (at most 1% final change).
+`r sum(analysis$tests$p_value < .05,na.rm=TRUE)` RBI tests have unadjusted p < 0.05.
+The smallest p-value is `r format.pval(min(analysis$tests$p_value,na.rm=TRUE),digits=3)`.
+Two mono pots and five mixture pots are excluded from grain-number and
+thousand-kernel-weight analyses; all solo pots are complete.
+Only five genotypes represent each solo/mono haplotype. Nonsignificance does
+not demonstrate equivalence, and associations do not establish causal locus effects.
+Boundary variance estimates, residual plots and warnings from any fitting step
+are reported below. Failed fits receive no inferential p-value or stars.
+
+# Solo pots
+
+```{r solo, results='asis'}
+report_type(analysis,'solo')
+report_phenotypic_correlations(correlations,'solo')
+```
+
+# Mono pots
+
+```{r mono, results='asis'}
+report_type(analysis,'mono')
+report_phenotypic_correlations(correlations,'mono')
+```
+
+# Mixture pots
+
+```{r mixture, results='asis'}
+report_type(analysis,'mixt')
+```
+
+```{r session-info}
+sessionInfo()
+```

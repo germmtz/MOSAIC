@@ -1,0 +1,16 @@
+"pot_type";"trait";"n";"genetic_identities";"fixed";"random";"p_value";"significance";"status";"warnings";"version";"p_BH_15_tests"
+"solo";"poids_grains_g";30;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,169056691644007;"ns";"converged";"";"V3";0,993545688679295
+"solo";"nb_epis";30;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,282730585017793;"ns";"converged";"Some components changed by more than 1% on the last iteration";"V3";0,993545688679295
+"solo";"poids_pailles_g";30;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,713554530370428;"ns";"converged";"";"V3";0,993545688679295
+"solo";"nb_grains";30;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,407549144981492;"ns";"converged";"";"V3";0,993545688679295
+"solo";"PMG";30;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,991786920101895;"ns";"converged";"Some components changed by more than 1% on the last iteration";"V3";0,993545688679295
+"mono";"poids_grains_g";29;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,7514797112716;"ns";"converged";"";"V3";0,993545688679295
+"mono";"nb_epis";29;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,993545688679295;"ns";"converged";"";"V3";0,993545688679295
+"mono";"poids_pailles_g";29;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,62618551190534;"ns";"converged";"";"V3";0,993545688679295
+"mono";"nb_grains";27;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,489013863732968;"ns";"converged";"";"V3";0,993545688679295
+"mono";"PMG";27;10;"value ~ chapelle + resown + RBI";"~row_group + column_group + vm(genotype, A)";0,586596711700584;"ns";"converged";"Some components changed by more than 1% on the last iteration";"V3";0,993545688679295
+"mixt";"poids_grains_g";133;45;"value ~ chapelle + resown + RBI";"~row_group + column_group + pair";0,356836413560406;"ns";"converged";"Some components changed by more than 1% on the last iteration";"V3";0,993545688679295
+"mixt";"nb_epis";133;45;"value ~ chapelle + resown + RBI";"~row_group + column_group + pair";0,946440582434506;"ns";"converged";"";"V3";0,993545688679295
+"mixt";"poids_pailles_g";133;45;"value ~ chapelle + resown + RBI";"~row_group + column_group + pair";0,796428130399675;"ns";"converged";"";"V3";0,993545688679295
+"mixt";"nb_grains";128;45;"value ~ chapelle + resown + RBI";"~row_group + column_group + pair";0,399347252928867;"ns";"converged";"";"V3";0,993545688679295
+"mixt";"PMG";128;45;"value ~ chapelle + resown + RBI";"~row_group + column_group + pair";0,100809373205609;"ns";"converged";"";"V3";0,993545688679295

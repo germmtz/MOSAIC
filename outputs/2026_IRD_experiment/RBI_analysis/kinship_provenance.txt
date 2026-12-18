@@ -1,0 +1,8 @@
+Source: C:/Users/montazeaud/Documents/RECHERCHE/Investigations_durum_wheat_RBI/rootmix
+Excluded chromosomes: 5A, 7A (union of chip labels and Svevo v1 physical mappings).
+Markers without a usable chromosome assignment in either source are excluded.
+Only markers with an entirely missing reference-panel dosage are additionally excluded.
+Mean imputation across the chip reference panel; additive NOIA after reference trait-panel subsetting.
+Reference genotypes: 179
+Retained markers: 346099
+Minimum eigenvalue: 0.547646104755421

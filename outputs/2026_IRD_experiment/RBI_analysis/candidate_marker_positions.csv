@@ -1,0 +1,3 @@
+"marker_row";"SNP_ID";"chip_chromosome";"normalized_chip_chromosome";"Svevo_chromosome";"Svevo_position_bp";"decision"
+101635;"cfn0899734";"7AS";"7A";"7A";23416327;"excluded_5A_or_7A"
+331902;"cfn0778773";"5AS";"5A";"5A";5236129;"excluded_5A_or_7A"
