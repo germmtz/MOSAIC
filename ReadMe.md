@@ -1,4 +1,4 @@
-﻿# Predicting yield in a multi-neighbour grid
+# Predicting yield in a multi-neighbour grid
 
 Use these grain-weight estimates for the same genotypes, at the model reference design conditions:
 
